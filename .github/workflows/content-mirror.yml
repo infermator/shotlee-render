@@ -1,0 +1,61 @@
+name: Content Mirror
+
+# Periodic content mirror job. Clones the target repo, refreshes generated
+# content, pushes back if anything changed.
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: content-mirror
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Set up key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.BLOG_SYNC_DEPLOY_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Clone
+        run: git clone --depth 1 "git@github.com:${{ secrets.MIRROR_TARGET_REPO }}.git" work
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Deps
+        run: |
+          mkdir -p /tmp/sync-deps && cd /tmp/sync-deps
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund @vercel/blob
+
+      - name: Run
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          SYNC_DEPS_DIR: /tmp/sync-deps
+        run: node "work/${{ secrets.MIRROR_ENTRYPOINT }}"
+
+      - name: Push
+        working-directory: work
+        env:
+          MIRROR_PATH: ${{ secrets.MIRROR_CONTENT_PATH }}
+        run: |
+          git config user.name "sync[bot]"
+          git config user.email "sync-bot@users.noreply.github.com"
+          if [[ -n $(git status --porcelain "$MIRROR_PATH") ]]; then
+            git add "$MIRROR_PATH"
+            git commit -m "chore: content sync"
+            git push || (git pull --rebase origin main && git push)
+          else
+            echo "No changes."
+          fi
