@@ -58,8 +58,10 @@ jobs:
           echo "auth probe → HTTP $CODE (400=ok, 401=bad secret)"
           [ "$CODE" = "401" ] && { echo "::error::BUFFER_PUSH_SECRET wrong"; exit 1; } || true
 
-      - name: Compute count from ramp week
+      - name: Compute count from ramp week + queue depth
         id: ramp
+        env:
+          BUFFER_PUSH_SECRET: ${{ secrets.BUFFER_PUSH_SECRET }}
         run: |
           if [ -n "${{ inputs.count }}" ]; then
             echo "count=${{ inputs.count }}" >> "$GITHUB_OUTPUT"
@@ -70,10 +72,20 @@ jobs:
           START=$(date -d "2026-06-24" +%s)
           NOW=$(date +%s)
           DAYS=$(( (NOW - START) / 86400 ))
-          if   [ $DAYS -lt 11 ]; then C=2
-          else                       C=3
+          if   [ $DAYS -lt 11 ]; then RAMP=2
+          else                       RAMP=3
           fi
-          echo "ramp day $DAYS → count $C"
+          # TOP-UP: GitHub schedule drift (~3h) + a zero-cushion queue meant the
+          # overnight posting slots fired on an empty queue and silently skipped
+          # (missed slots never catch up). Target depth = ramp + 2 cushion;
+          # generate whatever's missing instead of a blind ramp count.
+          PENDING=$(curl -sS "https://21media-mam.vercel.app/api/shotlee/buffer/depth" \
+            -H "Authorization: Bearer $BUFFER_PUSH_SECRET" | jq -r '.pending // 0' 2>/dev/null || echo 0)
+          TARGET=$((RAMP + 2))
+          C=$((TARGET - PENDING))
+          [ "$C" -lt 1 ] && C=1
+          [ "$C" -gt 5 ] && C=5
+          echo "ramp day $DAYS → ramp $RAMP, pending $PENDING, target $TARGET → count $C"
           echo "count=$C" >> "$GITHUB_OUTPUT"
 
       - name: Generate blog videos
